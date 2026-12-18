@@ -25,7 +25,12 @@ if [[ -z $1 ]]; then
 fi
 
 CPU_LOAD=${2:-100}
-DB_DIR="$(pwd)/$1"
+DB_DIR="$1"
+if [[ ! ${DB_DIR:0:1} == "/" ]]; then
+	{
+		DB_DIR="$(pwd)/$DB_DIR"
+	}
+fi
 
 EXEC_DIR="$(dirname "$0")/"
 if [[ ! ${EXEC_DIR:0:1} == "/" ]]; then
@@ -36,17 +41,33 @@ fi
 
 pushd "$EXEC_DIR" || exit 1
 
+if [[ -f "$DB_DIR/rules/areas.osm3s" ]]; then
+	AREAS_LIMIT=${OVERPASS_SPACE:+$((OVERPASS_SPACE / 2))}
+	AREAS_LIMIT=${AREAS_LIMIT:-4294967296}
+	sed -i "s/element-limit=\"[0-9]*\"/element-limit=\"${AREAS_LIMIT}\"/g" "$DB_DIR/rules/areas.osm3s"
+fi
+
 while true; do
 	{
-		START=$(date +%s)
-		echo "$(date '+%F %T'): update started" >>"$DB_DIR/rules_loop.log"
-		./osm3s_query --progress --rules <"$DB_DIR/rules/areas.osm3s"
-		echo "$(date '+%F %T'): update finished" >>"$DB_DIR/rules_loop.log"
-		WORK_TIME=$(($(date +%s) - START))
-		SLEEP_TIME=$((WORK_TIME * 100 / CPU_LOAD - WORK_TIME))
-		# let SLEEP_TIME be at least 3 seconds
-		SLEEP_TIME=$((SLEEP_TIME < 3 ? 3 : SLEEP_TIME))
-		echo "It took $WORK_TIME to run the loop. Desired load is: ${CPU_LOAD}%. Sleeping: $SLEEP_TIME"
-		sleep "$SLEEP_TIME"
+		if [[ -z "${OVERPASS_DIFF_URL}" && -s "$DB_DIR/areas.bin" ]]; then
+			echo "OVERPASS_DIFF_URL is not set - updates disabled, areas already exist, sleeping forever"
+			sleep infinity
+		else
+			SOCKET_DIR="${OVERPASS_SOCKET_DIR:-$DB_DIR}"
+			while [[ -z "$(find /dev/shm -maxdepth 1 -name 'osm3s*osm_base' -print -quit)" || -z "$(find /dev/shm -maxdepth 1 -name 'osm3s*areas' -print -quit)" || -z "$(find "${SOCKET_DIR}" -maxdepth 1 -type s -name 'osm3s*osm_base' -print -quit)" || -z "$(find "${SOCKET_DIR}" -maxdepth 1 -type s -name 'osm3s*areas' -print -quit)" ]]; do
+				echo "Waiting for dispatchers to start..."
+				sleep 1
+			done
+			START=$(date +%s)
+			echo "$(date '+%F %T'): update started" >>"$DB_DIR/rules_loop.log"
+			./osm3s_query --progress --rules <"$DB_DIR/rules/areas.osm3s"
+			echo "$(date '+%F %T'): update finished" >>"$DB_DIR/rules_loop.log"
+			WORK_TIME=$(($(date +%s) - START))
+			SLEEP_TIME=$((WORK_TIME * 100 / CPU_LOAD - WORK_TIME))
+			# let SLEEP_TIME be at least 3 seconds
+			SLEEP_TIME=$((SLEEP_TIME < 3 ? 3 : SLEEP_TIME))
+			echo "It took $WORK_TIME to run the loop. Desired load is: ${CPU_LOAD}%. Sleeping: $SLEEP_TIME"
+			sleep "$SLEEP_TIME"
+		fi
 	}
 done

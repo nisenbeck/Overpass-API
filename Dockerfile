@@ -1,6 +1,6 @@
 ARG OVERPASS_VERSION=0.7.62.10
 
-FROM nginx:1.29-bookworm-otel AS builder
+FROM nginx:1.31-otel AS builder
 
 ARG OVERPASS_VERSION
 
@@ -38,7 +38,7 @@ RUN  mkdir -p /app/src \
     && cp -r /app/src/rules /app/etc/rules \
     && rm -rf /app/src /app/src.tar.gz
 
-FROM nginx:1.29-bookworm-otel
+FROM nginx:1.31-otel
 
 RUN apt-get update \
     && apt-get upgrade -y \
@@ -55,6 +55,7 @@ RUN apt-get update \
         python3 \
         python3-venv \
         supervisor \
+        wget \
         zlib1g \
     && rm -rf /var/lib/apt/lists/*
 
@@ -66,7 +67,8 @@ ARG OAUTH_CLIENT_COMMIT=7138406e45199647878b6757efc68e11786ee740
 ADD https://raw.githubusercontent.com/geofabrik/sendfile_osm_oauth_protector/${OAUTH_CLIENT_COMMIT}/oauth_cookie_client.py \
     /app/bin/
 RUN sed -i -e 's/allow_read_prefs": "yes"/allow_read_prefs": "1"/g' /app/bin/oauth_cookie_client.py
-RUN addgroup overpass && adduser --home /db --disabled-password --gecos overpass --ingroup overpass overpass
+RUN groupadd overpass && useradd --home-dir /db -m -c "overpass" -g overpass overpass \
+    && chmod 750 /db && usermod -aG overpass nginx
 
 COPY requirements.txt /app/
 
@@ -83,12 +85,13 @@ COPY bin/update_overpass.sh bin/update_overpass_loop.sh bin/rules_loop.sh bin/di
 
 COPY docker-entrypoint.sh docker-healthcheck.sh /app/
 
-RUN chmod a+rx /app/docker-entrypoint.sh /app/bin/update_overpass.sh /app/bin/rules_loop.sh /app/bin/dispatcher_start.sh \
+RUN chmod a+rx /app/docker-entrypoint.sh /app/docker-healthcheck.sh /app/bin/update_overpass.sh \
+    /app/bin/update_overpass_loop.sh /app/bin/rules_loop.sh /app/bin/dispatcher_start.sh \
     /app/bin/oauth_cookie_client.py /app/bin/start_fcgiwarp.sh
 
-ENV OVERPASS_RULES_LOAD=${OVERPASS_RULES_LOAD:-1}
-ENV OVERPASS_USE_AREAS=${OVERPASS_USE_AREAS:-true}
-ENV OVERPASS_ALLOW_DUPLICATE_QUERIES=${OVERPASS_ALLOW_DUPLICATE_QUERIES:-no}
+ENV OVERPASS_RULES_LOAD=1
+ENV OVERPASS_USE_AREAS=true
+ENV OVERPASS_ALLOW_DUPLICATE_QUERIES=no
 
 EXPOSE 80
 

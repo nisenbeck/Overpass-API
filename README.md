@@ -24,10 +24,12 @@ The following environment variables can be used to customize the setup:
 * `OVERPASS_TIME` - set the maximum amount of time units (available time).
 * `OVERPASS_SPACE` - set the maximum amount of RAM (available space) in bytes.
 * `OVERPASS_MAX_TIMEOUT` - set the maximum timeout for queries (default: 1000s). Translates to send/recv timeout for fastcgi_wrap.
+* `OVERPASS_MAX_SIZE` - set the maximum size for queries (default: 1M). Translates to nginx [`client_max_body_size`](https://nginx.org/en/docs/http/ngx_http_core_module.html#client_max_body_size).
 * `OVERPASS_USE_AREAS` - if `false` initial area generation and the area updater process will be disabled. Default `true`.
 * `OVERPASS_HEALTHCHECK` - shell commands to execute to verify that image is healthy. `exit 1` in case of failures, `exit 0` when container is healthy. Default healthcheck queries overpass and verifies that there is reponse returned
 * `OVERPASS_STOP_AFTER_INIT` - if `false` the container will keep runing after init is complete. Otherwise container will be stopped after initialization process is complete. Default `true`
 * `OVERPASS_ALLOW_DUPLICATE_QUERIES` - if `yes`, duplicate queries (same query from the same IP address) will be allowed. Default `no`.
+* `OVERPASS_SOCKET_DIR` - directory where Overpass dispatcher Unix domain sockets will be created (passed as `--socket-dir` to `dispatcher`). Useful when `/db` is mounted on a filesystem that does not support Unix sockets (such as NFS or SMB).
 
 ### Modes
 
@@ -37,7 +39,7 @@ Image works in two modes `init` or `clone`. This affects how the instance gets i
   This file will then be indexed by Overpass and later updated using `OVERPASS_DIFF_URL`.
 * `clone` - data is copied from an existing server, given by `OVERPASS_CLONE_SOURCE`, and then updated using `OVERPASS_DIFF_URL`.
   This mode is faster to set up, as the OSM planet file is already indexed.
-  The default clone source provides an Overpass instance using minute diffs covering the whole world (hourly or daily diffs will not work with this image).
+  The default clone source provides an Overpass instance using minute diffs covering the whole world (if `OVERPASS_DIFF_URL` is set to hourly or daily diffs, the replication sequence ID is automatically translated from the cloned minute state timestamp).
 
 ### Running
 
@@ -76,23 +78,66 @@ Images are also built automatically via GitHub Actions:
 
 ## Overpass instance covering part of the world
 
-In this example the Overpass instance will be initialized with a planet file for Monaco downloaded from Geofabrik.
-Since Geofabrik provides PBF files, `OVERPASS_PLANET_PREPROCESS` is used to convert to the osm.bz2 format required by Overpass.
-Data will be stored in folder`/big/docker/overpass_db/` on the host machine and will not contain metadata as this example uses public Geofabrik extracts that do not contain metadata (such as changeset and user).
+As .osm.bz2 files are becoming increasingly rare, it is unfortunately often necessary to convert .osm.pbf files to .osm.bz2 files. This can be done either in a Docker container or on the host machine. Several examples of how to proceed are provided.
+
+Data will be stored in folder `/big/docker/overpass_db/` on the host machine and will not contain metadata as this example uses public Geofabrik extracts that do not contain metadata (such as changeset and user).
 Overpass will be available on port 12345 on the host machine.
+
+### .osm.bz2 files are directly provided
+
+In this example the Overpass instance will be initialized with a planet file for Monaco. Since there are currently no download servers with the .osm.bz2 file format available you need to get the file on your own or use a solution below.
+
 
 ```
 docker run \
   -e OVERPASS_META=no \
   -e OVERPASS_MODE=init \
-  -e OVERPASS_PLANET_URL=https://download.geofabrik.de/europe/monaco-latest.osm.pbf \
+  -e OVERPASS_PLANET_URL=https://YOUR-DOWNLOAD-SOURCE-HERE/monaco-latest.osm.bz2 \
   -e OVERPASS_DIFF_URL=https://download.geofabrik.de/europe/monaco-updates/ \
-  -e OVERPASS_PLANET_PREPROCESS='mv /db/planet.osm.bz2 /db/planet.osm.pbf && osmium cat -o /db/planet.osm.bz2 /db/planet.osm.pbf && rm /db/planet.osm.pbf' \
   -e OVERPASS_RULES_LOAD=10 \
   -v /big/docker/overpass_db/:/db \
   -p 12345:80 \
   -i -t \
   --name overpass_monaco ghcr.io/nisenbeck/overpass-api
+```
+
+### Convert an .osm.pbf file to an .osm.bz2 file in the Docker container
+
+Because Geofabrik provides only PBF extracts with metadata, `osmium` is used in `OVERPASS_PLANET_PREPROCESS` to convert the `pbf` file to `osm.bz2` that's used by Overpass.
+
+```
+docker run \
+    -e OVERPASS_META=no \
+    -e OVERPASS_MODE=init \
+    -e OVERPASS_PLANET_URL=https://download.geofabrik.de/europe/monaco-latest.osm.pbf \
+    -e OVERPASS_DIFF_URL=https://download.geofabrik.de/europe/monaco-updates/ \
+    -e OVERPASS_RULES_LOAD=10 \
+    -e OVERPASS_COMPRESSION=gz \
+    -e OVERPASS_UPDATE_SLEEP=3600 \
+    -e OVERPASS_PLANET_PREPROCESS='mv /db/planet.osm.bz2 /db/planet.osm.pbf && osmium cat -o /db/planet.osm.bz2 /db/planet.osm.pbf && rm /db/planet.osm.pbf' \
+    -v /big/docker/overpass_db/:/db \
+    -p 12345:80 \
+    -i -t \
+    --name overpass_monaco ghcr.io/nisenbeck/overpass-api
+```
+
+### Convert an .osm.pbf file to an .osm.bz2 file on the host machine
+This requires osmium installed on your host machine but may be a little bit faster than the conversion in the Docker container.
+```
+curl -O https://download.geofabrik.de/europe/monaco-latest.osm.pbf
+osmium cat monaco-latest.osm.pbf -o /big/docker/overpass_db/monaco-latest.osm.bz2
+docker run \
+    -e OVERPASS_META=no \
+    -e OVERPASS_MODE=init \
+    -e OVERPASS_PLANET_URL=file:///db/monaco-latest.osm.bz2 \
+    -e OVERPASS_DIFF_URL=https://download.geofabrik.de/europe/monaco-updates/ \
+    -e OVERPASS_RULES_LOAD=10 \
+    -e OVERPASS_COMPRESSION=gz \
+    -e OVERPASS_UPDATE_SLEEP=3600 \
+    -v /big/docker/overpass_db/:/db \
+    -p 12347:80 \
+    -i -t \
+    --name overpass_monaco ghcr.io/nisenbeck/overpass-api
 ```
 
 ## Overpass clone covering whole world
@@ -166,6 +211,20 @@ Using following environment variable:
 ```
 
 healthcheck will verify the date of last update of Overpass instance and if data in instance are earlier than two days ago, healthcheck will fail.
+
+## Triggering updates manually / on demand
+
+To disable automatic background updates and trigger updates only on demand, start the container with `OVERPASS_DIFF_URL` unset (or empty). You can then trigger an update whenever needed using `docker exec`:
+
+```sh
+docker exec -u overpass -e OVERPASS_DIFF_URL=https://download.geofabrik.de/europe/monaco-updates/ overpass_monaco /app/bin/update_overpass.sh
+```
+
+If `OVERPASS_USE_AREAS=true` is enabled, you can also trigger area regeneration after the update finishes:
+
+```sh
+docker exec -u overpass overpass_monaco sh -c '/app/bin/osm3s_query --progress --rules </db/db/rules/areas.osm3s'
+```
 
 # How to use Overpass after deploying using above examples
 
